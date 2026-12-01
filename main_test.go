@@ -53,6 +53,9 @@ func TestRunHelpHasNoCredentialSetup(t *testing.T) {
 	if !strings.Contains(stdout, "existing GitHub CLI login") || !strings.Contains(stdout, "gh image init") {
 		t.Fatalf("help does not explain automatic authentication and initialization: %s", stdout)
 	}
+	if !strings.Contains(stdout, "Check-access is read-only") || !strings.Contains(stdout, "create the next deterministic prerelease") {
+		t.Fatalf("help does not disclose automatic release rollover: %s", stdout)
+	}
 }
 
 func TestRunRejectsRemovedCredentialInterfaces(t *testing.T) {
@@ -99,6 +102,18 @@ func TestRunUploadUsesExplicitRepository(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "releases/download/gh-image-evidence/") {
 		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestRunPrintsTagSpecificRolloverURL(t *testing.T) {
+	d := okDeps()
+	url := "https://github.com/acme/widgets/releases/download/gh-image-evidence-2/" + strings.Repeat("a", 64) + ".png"
+	d.uploadEvidence = func(*repo.Info, *upload.Evidence) (string, error) {
+		return "![shot.png](" + url + ")", nil
+	}
+	code, stdout, stderr := runWith(t, []string{"--repo", "acme/widgets", "/evidence/shot.png"}, d)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "![shot.png]("+url+")" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 
