@@ -102,6 +102,18 @@ func TestRunUploadUsesExplicitRepository(t *testing.T) {
 	}
 }
 
+func TestRunPrintsTagSpecificRolloverURL(t *testing.T) {
+	d := okDeps()
+	url := "https://github.com/acme/widgets/releases/download/gh-image-evidence-2/" + strings.Repeat("a", 64) + ".png"
+	d.uploadEvidence = func(*repo.Info, *upload.Evidence) (string, error) {
+		return "![shot.png](" + url + ")", nil
+	}
+	code, stdout, stderr := runWith(t, []string{"--repo", "acme/widgets", "/evidence/shot.png"}, d)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "![shot.png]("+url+")" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestRunInitAndCheckAccess(t *testing.T) {
 	t.Run("init creates managed release", func(t *testing.T) {
 		code, stdout, stderr := runWith(t, []string{"init", "--repo", "acme/widgets"}, okDeps())

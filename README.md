@@ -2,7 +2,7 @@
 
 Upload one validated PNG to GitHub and print Markdown for an issue, pull request, or comment.
 
-`gh-image` stores screenshots as assets on a dedicated prerelease in the target repository. It uses GitHub's documented Releases REST API through the existing `gh` CLI login. It does not read browser cookies, accept tokens, store credentials, or add image bytes to Git history.
+`gh-image` stores screenshots as assets on a deterministic series of managed prereleases in the target repository. It uses GitHub's documented Releases REST API through the existing `gh` CLI login. It does not read browser cookies, accept tokens, store credentials, or add image bytes to Git history.
 
 ```console
 $ GH_IMAGE_EVIDENCE_ROOT=/absolute/evidence \
@@ -10,7 +10,7 @@ $ GH_IMAGE_EVIDENCE_ROOT=/absolute/evidence \
 ![screenshot.png](https://github.com/owner/repo/releases/download/gh-image-evidence/8f2c…a931.png)
 ```
 
-The filename is the SHA-256 digest of the validated PNG. Uploading the same bytes again reuses the existing asset. The command never deletes or replaces an asset.
+The filename is the SHA-256 digest of the validated PNG. Uploading the same bytes again reuses the existing asset across the complete managed release series. The command never deletes or replaces an asset.
 
 ## Install
 
@@ -37,7 +37,7 @@ Create the managed prerelease once in each target repository:
 gh image init --repo owner/repo
 ```
 
-This creates a published prerelease with tag `gh-image-evidence`, title `Automated screenshot evidence`, and `make_latest=false`. Normal uploads and `check-access` are read-only until the final asset upload. They never create a tag or release.
+This creates a published prerelease with tag `gh-image-evidence`, title `Automated screenshot evidence`, and `make_latest=false`. `check-access` is read-only. Normal uploads create only the next deterministic prerelease, such as `gh-image-evidence-2`, when the current release already contains 1,000 assets.
 
 Verify access without changing GitHub:
 
