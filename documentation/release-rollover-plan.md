@@ -30,8 +30,11 @@ requires screenshot setup and upload without a manual step.
 ## Upload protocol
 
 1. Require repository push access and validate the base managed release.
-2. Read consecutive managed releases by their deterministic tags. Stop at the
-   first missing tag. Reject a malformed existing member.
+2. List every repository release with exhaustive pagination. Select only tags
+   that exactly match `gh-image-evidence` or `gh-image-evidence-<integer>`.
+   Validate every selected member, sort by ordinal, and reject a missing or
+   duplicate ordinal before any upload or release creation. Unrelated releases
+   do not participate.
 3. List every asset in every discovered member. Reuse an exact digest only when
    its state, size, and tag-specific browser URL match.
 4. Upload to the last member when it has fewer than 1,000 assets.
@@ -50,14 +53,51 @@ evidence boundary limits that snapshot to 10,000,000 bytes.
 ## Required tests
 
 - Reuse an exact asset from an earlier release and return its existing URL.
+- Reuse an exact asset after the first API page of an earlier release.
 - Create the second release only when the first contains 1,000 assets.
+- Upload to the second release and return its exact tag-specific URL to the
+  command's Markdown formatter.
 - Converge when another client creates the same next release.
 - Converge when another client uploads the same digest.
 - Move to the next release when another client fills the last slot.
+- Simulate concurrent different-digest uploads and prove both content-addressed
+  assets remain distinct without changing another asset or release.
 - Reject a same-name asset with a different size in any managed release.
 - Reject malformed or non-consecutive managed release metadata.
 - Preserve the existing single-release behavior below capacity.
 - Run unit tests with the race detector and run `go vet`.
+
+## Playground delivery
+
+After the reviewed `gh-image` release exists, one reviewed
+`tandemhealth/playground` pull request will:
+
+- pin the reviewed uploader release;
+- make `just visum screenshot-preflight` validate the complete managed series;
+- make `just visum close-task` accept repository-owned URLs from any exact
+  `gh-image-evidence` series tag while retaining every existing rejection;
+- update the screenshot instructions and the owning skill; and
+- run focused preflight, close-gate, feature-validation, and instruction tests.
+
+No `playground` version pin or acceptance change is made before the reviewed
+uploader release.
+
+## Post-release validation
+
+After both reviewed pull requests are eligible and the uploader release exists:
+
+1. Upload one inspected synthetic PNG through the pinned CLI.
+2. Add its Markdown to #2386 with `--body-file`.
+3. Read back the issue HTML and exact asset bytes.
+4. Open the issue and asset as an authenticated collaborator and confirm that
+   the intended image or link is not broken.
+5. Record an unauthenticated request without expecting access to an internal
+   repository asset.
+6. Upload the retained inspected PNGs for #2137, #1775, and #2384 only when
+   their named targets and local evidence still exist.
+
+These are validation steps after reviewed publication. They do not authorize a
+manual uploader, a release deletion, or an unreviewed code or release write.
 
 ## Publication boundary
 
