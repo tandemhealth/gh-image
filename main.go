@@ -123,7 +123,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (parsedArgs, int, bool) 
 			fmt.Fprintf(stdout, "%s\n\n", usage)
 			fmt.Fprintln(stdout, "Upload one validated PNG to a repository's managed GitHub prerelease and print Markdown.")
 			fmt.Fprintln(stdout, "The extension uses the existing GitHub CLI login. It never asks for or stores a token.")
-			fmt.Fprintln(stdout, "Run init once per target repository. Normal uploads and check-access never create remote state.")
+			fmt.Fprintln(stdout, "Run init once per target repository. Check-access is read-only; an upload can create the next deterministic prerelease when the current one is full.")
 			return parsed, 0, false
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			fmt.Fprintf(stderr, "Error: unknown flag %s\n", arg)

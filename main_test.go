@@ -53,6 +53,9 @@ func TestRunHelpHasNoCredentialSetup(t *testing.T) {
 	if !strings.Contains(stdout, "existing GitHub CLI login") || !strings.Contains(stdout, "gh image init") {
 		t.Fatalf("help does not explain automatic authentication and initialization: %s", stdout)
 	}
+	if !strings.Contains(stdout, "Check-access is read-only") || !strings.Contains(stdout, "create the next deterministic prerelease") {
+		t.Fatalf("help does not disclose automatic release rollover: %s", stdout)
+	}
 }
 
 func TestRunRejectsRemovedCredentialInterfaces(t *testing.T) {
