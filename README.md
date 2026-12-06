@@ -15,7 +15,7 @@ The filename is the SHA-256 digest of the validated PNG. Uploading the same byte
 ## Install
 
 ```bash
-gh extension install tandemhealth/gh-image --pin v1.4.0-tandem.1
+gh extension install tandemhealth/gh-image --pin v1.5.0-tandem.1
 gh image --version
 ```
 
@@ -23,11 +23,11 @@ Replace an older installation:
 
 ```bash
 gh extension remove image
-gh extension install tandemhealth/gh-image --pin v1.4.0-tandem.1
+gh extension install tandemhealth/gh-image --pin v1.5.0-tandem.1
 gh image --version
 ```
 
-Expected output: `gh-image v1.4.0-tandem.1`.
+Expected output: `gh-image 1.5.0-tandem.1`.
 
 ## One-time repository initialization
 
@@ -89,7 +89,7 @@ steps:
       GH_TOKEN: ${{ github.token }}
       GH_IMAGE_EVIDENCE_ROOT: ${{ github.workspace }}/test-results
     run: |
-      gh extension install tandemhealth/gh-image --pin v1.4.0-tandem.1
+      gh extension install tandemhealth/gh-image --pin v1.5.0-tandem.1
       gh image check-access --repo "${{ github.repository }}"
       gh image "$GH_IMAGE_EVIDENCE_ROOT/screenshot.png" --repo "${{ github.repository }}"
 ```
