@@ -16,19 +16,21 @@ An explicit `--repo` requires no subprocess before GitHub access. Without it, `i
 
 ## Managed release
 
-Each target repository has one published prerelease:
+Each target repository has an ordered series of published prereleases:
 
 | Field | Required value |
 |---|---|
-| Tag | `gh-image-evidence` |
-| Title | `Automated screenshot evidence` |
+| Base tag | `gh-image-evidence` |
+| Later tags | `gh-image-evidence-2`, `gh-image-evidence-3`, ... |
+| Base title | `Automated screenshot evidence` |
+| Later titles | `Automated screenshot evidence (2)`, `(3)`, ... |
 | Draft | `false` |
 | Prerelease | `true` |
 | Latest release | `false` |
 
 `gh image init` first checks repository push permission and reads the release by tag. If the release does not exist, it creates it from the default branch. A concurrent initializer can return HTTP 422; the client then reads and validates the release created by the other process.
 
-`check-access` and normal upload require the exact existing metadata. They do not repair or create it.
+`check-access` lists every repository release, selects exact managed-series tags, and requires consecutive ordinals and exact metadata. It never creates or repairs a release. A normal upload creates only the next deterministic member when the latest member contains 1,000 assets.
 
 ## Evidence boundary
 
@@ -39,12 +41,13 @@ The uploader hashes that snapshot with SHA-256. The release asset name is `<64-l
 ## Upload sequence
 
 1. Read repository metadata and require `permissions.push=true`.
-2. Read and validate the `gh-image-evidence` prerelease.
-3. List every release asset with `per_page=100`, `--paginate`, and `--slurp`.
-4. Reuse an asset only when its name, `uploaded` state, size, and exact browser URL match.
-5. If no match exists, send the PNG to GitHub's documented release-asset endpoint through `gh api --input -`.
-6. If another process wins the same upload and GitHub returns HTTP 422, reread the exhaustive asset list with bounded backoff until the exact asset reaches `uploaded` with the expected size.
-7. Print Markdown containing `https://github.com/<owner>/<repo>/releases/download/gh-image-evidence/<digest>.png`.
+2. List every repository release with exhaustive pagination. Validate the complete, consecutive managed series before a write.
+3. List every asset in every managed release with `per_page=100`, `--paginate`, and `--slurp`.
+4. Reuse an asset only when its name, `uploaded` state, size, and tag-specific browser URL match.
+5. If no match exists and the latest release has capacity, send the PNG to GitHub's documented release-asset endpoint through `gh api --input -`.
+6. If the latest release contains 1,000 assets, create or reuse the next deterministic managed prerelease and upload there.
+7. If another process wins the same upload, wait only for that exact asset. If another asset fills the last slot, continue with the same immutable bytes on the next managed release.
+8. Print Markdown containing the exact tag-specific `https://github.com/<owner>/<repo>/releases/download/<managed-tag>/<digest>.png` URL.
 
 The client has no delete, rename, clobber, or replace request. A matching name with a different size is an error.
 

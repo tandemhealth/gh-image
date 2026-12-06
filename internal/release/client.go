@@ -8,20 +8,23 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	Tag   = "gh-image-evidence"
-	Title = "Automated screenshot evidence"
-	body  = "Stable storage for screenshots uploaded by the gh-image extension."
+	Tag                 = "gh-image-evidence"
+	Title               = "Automated screenshot evidence"
+	body                = "Stable storage for screenshots uploaded by the gh-image extension."
+	maxAssetsPerRelease = 1000
 )
 
 var (
 	digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	slugPattern   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	seriesPattern = regexp.MustCompile(`^gh-image-evidence-([1-9][0-9]*)$`)
 	httpStatus    = regexp.MustCompile(`\(HTTP ([0-9]{3})\)`)
 )
 
@@ -139,26 +142,97 @@ func (c *Client) repository(owner, repo string) (Repository, error) {
 	return result, nil
 }
 
-func (c *Client) release(owner, repo string) (Release, error) {
+func releaseTag(ordinal int) string {
+	if ordinal == 1 {
+		return Tag
+	}
+	return fmt.Sprintf("%s-%d", Tag, ordinal)
+}
+
+func releaseTitle(ordinal int) string {
+	if ordinal == 1 {
+		return Title
+	}
+	return fmt.Sprintf("%s (%d)", Title, ordinal)
+}
+
+func releaseOrdinal(tag string) (int, bool) {
+	if tag == Tag {
+		return 1, true
+	}
+	match := seriesPattern.FindStringSubmatch(tag)
+	if len(match) != 2 {
+		return 0, false
+	}
+	ordinal, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, false
+	}
+	return ordinal, true
+}
+
+func (c *Client) release(owner, repo string, ordinal int) (Release, error) {
 	var result Release
-	out, err := c.run.Run(nil, fmt.Sprintf("repos/%s/%s/releases/tags/%s", owner, repo, Tag))
+	out, err := c.run.Run(nil, fmt.Sprintf("repos/%s/%s/releases/tags/%s", owner, repo, releaseTag(ordinal)))
 	if err != nil {
 		return result, err
 	}
 	if err := json.Unmarshal(out, &result); err != nil {
 		return result, fmt.Errorf("decoding release response: %w", err)
 	}
-	if err := validateRelease(result); err != nil {
+	if err := validateRelease(result, ordinal); err != nil {
 		return result, err
 	}
 	return result, nil
 }
 
-func validateRelease(value Release) error {
-	if value.ID <= 0 || value.TagName != Tag || value.Name != Title || value.Draft || !value.Prerelease {
-		return fmt.Errorf("release %q must be a published prerelease named %q", Tag, Title)
+func validateRelease(value Release, ordinal int) error {
+	tag, title := releaseTag(ordinal), releaseTitle(ordinal)
+	if value.ID <= 0 || value.TagName != tag || value.Name != title || value.Draft || !value.Prerelease {
+		return fmt.Errorf("release %q must be a published prerelease named %q", tag, title)
 	}
 	return nil
+}
+
+func (c *Client) managedReleases(owner, repo string) ([]Release, error) {
+	endpoint := fmt.Sprintf("repos/%s/%s/releases?per_page=100", owner, repo)
+	out, err := c.run.Run(nil, "--paginate", "--slurp", endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("listing repository releases: %w", err)
+	}
+	var pages [][]Release
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, fmt.Errorf("decoding repository releases: %w", err)
+	}
+	type numberedRelease struct {
+		ordinal int
+		release Release
+	}
+	var numbered []numberedRelease
+	for _, page := range pages {
+		for _, value := range page {
+			ordinal, managed := releaseOrdinal(value.TagName)
+			if managed {
+				numbered = append(numbered, numberedRelease{ordinal: ordinal, release: value})
+			}
+		}
+	}
+	sort.Slice(numbered, func(i, j int) bool { return numbered[i].ordinal < numbered[j].ordinal })
+	if len(numbered) == 0 || numbered[0].ordinal != 1 {
+		return nil, fmt.Errorf("managed evidence release %q is missing; run 'gh image init --repo %s/%s' once", Tag, owner, repo)
+	}
+	result := make([]Release, 0, len(numbered))
+	for index, value := range numbered {
+		wantOrdinal := index + 1
+		if value.ordinal != wantOrdinal {
+			return nil, fmt.Errorf("managed evidence release series has ordinal %d, expected %d; refusing to create or upload across a gap", value.ordinal, wantOrdinal)
+		}
+		if err := validateRelease(value.release, value.ordinal); err != nil {
+			return nil, err
+		}
+		result = append(result, value.release)
+	}
+	return result, nil
 }
 
 func (c *Client) CheckAccess(owner, repo string) (Release, error) {
@@ -168,11 +242,11 @@ func (c *Client) CheckAccess(owner, repo string) (Release, error) {
 	if _, err := c.repository(owner, repo); err != nil {
 		return Release{}, err
 	}
-	value, err := c.release(owner, repo)
+	values, err := c.managedReleases(owner, repo)
 	if err != nil {
-		return Release{}, fmt.Errorf("checking evidence release (run 'gh image init --repo %s/%s' once if it is missing): %w", owner, repo, err)
+		return Release{}, fmt.Errorf("checking evidence release series: %w", err)
 	}
-	return value, nil
+	return values[len(values)-1], nil
 }
 
 func (c *Client) Init(owner, repo string) (InitResult, error) {
@@ -183,7 +257,7 @@ func (c *Client) Init(owner, repo string) (InitResult, error) {
 	if err != nil {
 		return InitResult{}, err
 	}
-	existing, err := c.release(owner, repo)
+	existing, err := c.release(owner, repo, 1)
 	if err == nil {
 		return InitResult{Release: existing}, nil
 	}
@@ -207,7 +281,7 @@ func (c *Client) Init(owner, repo string) (InitResult, error) {
 	out, err := c.run.Run(bytes.NewReader(encoded), "--method", "POST", fmt.Sprintf("repos/%s/%s/releases", owner, repo), "--input", "-")
 	if err != nil {
 		if statusIs(err, 422) {
-			existing, readErr := c.release(owner, repo)
+			existing, readErr := c.release(owner, repo, 1)
 			if readErr == nil {
 				return InitResult{Release: existing}, nil
 			}
@@ -218,7 +292,7 @@ func (c *Client) Init(owner, repo string) (InitResult, error) {
 	if err := json.Unmarshal(out, &created); err != nil {
 		return InitResult{}, fmt.Errorf("decoding created release: %w", err)
 	}
-	if err := validateRelease(created); err != nil {
+	if err := validateRelease(created, 1); err != nil {
 		return InitResult{}, err
 	}
 	return InitResult{Release: created, Created: true}, nil
@@ -241,11 +315,11 @@ func (c *Client) assets(owner, repo string, releaseID int64) ([]Asset, error) {
 	return result, nil
 }
 
-func expectedURL(owner, repo, assetName string) string {
-	return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", owner, repo, Tag, assetName)
+func expectedURL(owner, repo, tag, assetName string) string {
+	return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", owner, repo, tag, assetName)
 }
 
-func matchingAsset(assets []Asset, owner, repo, name string, size int64) (Asset, bool, error) {
+func matchingAsset(assets []Asset, owner, repo, tag, name string, size int64) (Asset, bool, error) {
 	for _, asset := range assets {
 		if asset.Name != name {
 			continue
@@ -256,7 +330,7 @@ func matchingAsset(assets []Asset, owner, repo, name string, size int64) (Asset,
 		if asset.Size != size {
 			return asset, false, fmt.Errorf("existing asset %s has size %d, expected %d; refusing to replace it", name, asset.Size, size)
 		}
-		wantURL := expectedURL(owner, repo, name)
+		wantURL := expectedURL(owner, repo, tag, name)
 		if asset.BrowserDownloadURL != wantURL {
 			return asset, false, fmt.Errorf("GitHub returned an unexpected asset URL %q", asset.BrowserDownloadURL)
 		}
@@ -265,14 +339,14 @@ func matchingAsset(assets []Asset, owner, repo, name string, size int64) (Asset,
 	return Asset{}, false, nil
 }
 
-func (c *Client) waitForAsset(owner, repo, name string, size int64, releaseID int64) (Asset, error) {
+func (c *Client) waitForAsset(owner, repo, tag, name string, size int64, releaseID int64) (Asset, error) {
 	var last Asset
 	for attempt := 0; attempt < c.attempts; attempt++ {
 		assets, err := c.assets(owner, repo, releaseID)
 		if err != nil {
 			return Asset{}, err
 		}
-		asset, complete, err := matchingAsset(assets, owner, repo, name, size)
+		asset, complete, err := matchingAsset(assets, owner, repo, tag, name, size)
 		if err != nil {
 			return Asset{}, err
 		}
@@ -296,6 +370,41 @@ func (c *Client) waitForAsset(owner, repo, name string, size int64, releaseID in
 	return Asset{}, fmt.Errorf("asset %s did not reach uploaded state with size %d", name, size)
 }
 
+func (c *Client) createManagedRelease(owner, repo string, repository Repository, ordinal int) (Release, error) {
+	payload := map[string]any{
+		"tag_name":         releaseTag(ordinal),
+		"target_commitish": repository.DefaultBranch,
+		"name":             releaseTitle(ordinal),
+		"body":             body,
+		"draft":            false,
+		"prerelease":       true,
+		"make_latest":      "false",
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return Release{}, err
+	}
+	encoded = append(encoded, '\n')
+	out, err := c.run.Run(bytes.NewReader(encoded), "--method", "POST", fmt.Sprintf("repos/%s/%s/releases", owner, repo), "--input", "-")
+	if err != nil {
+		if statusIs(err, 422) {
+			existing, readErr := c.release(owner, repo, ordinal)
+			if readErr == nil {
+				return existing, nil
+			}
+		}
+		return Release{}, fmt.Errorf("creating managed evidence release %q: %w", releaseTag(ordinal), err)
+	}
+	var created Release
+	if err := json.Unmarshal(out, &created); err != nil {
+		return Release{}, fmt.Errorf("decoding created release: %w", err)
+	}
+	if err := validateRelease(created, ordinal); err != nil {
+		return Release{}, err
+	}
+	return created, nil
+}
+
 func (c *Client) Upload(owner, repo, digest string, size int64, contents io.Reader) (UploadResult, error) {
 	if !digestPattern.MatchString(digest) {
 		return UploadResult{}, fmt.Errorf("evidence digest must be 64 lowercase hexadecimal characters")
@@ -303,54 +412,110 @@ func (c *Client) Upload(owner, repo, digest string, size int64, contents io.Read
 	if size <= 0 || contents == nil {
 		return UploadResult{}, fmt.Errorf("validated PNG contents are required")
 	}
-	release, err := c.CheckAccess(owner, repo)
+	data, err := io.ReadAll(io.LimitReader(contents, size+1))
+	if err != nil {
+		return UploadResult{}, fmt.Errorf("reading validated PNG contents: %w", err)
+	}
+	if int64(len(data)) != size {
+		return UploadResult{}, fmt.Errorf("validated PNG contents have size %d, expected %d", len(data), size)
+	}
+	if err := validateTarget(owner, repo); err != nil {
+		return UploadResult{}, err
+	}
+	repository, err := c.repository(owner, repo)
 	if err != nil {
 		return UploadResult{}, err
+	}
+	releases, err := c.managedReleases(owner, repo)
+	if err != nil {
+		return UploadResult{}, fmt.Errorf("checking evidence release series: %w", err)
 	}
 	name := digest + ".png"
-	assets, err := c.assets(owner, repo, release.ID)
-	if err != nil {
-		return UploadResult{}, err
-	}
-	asset, complete, err := matchingAsset(assets, owner, repo, name, size)
-	if err != nil {
-		return UploadResult{}, err
-	}
-	if complete {
-		return UploadResult{URL: asset.BrowserDownloadURL}, nil
-	}
-	if asset.Name == name {
-		asset, err = c.waitForAsset(owner, repo, name, size, release.ID)
-		if err != nil {
-			return UploadResult{}, err
+	for cycle := 0; cycle < c.attempts; cycle++ {
+		var latestAssets []Asset
+		for index, value := range releases {
+			assets, err := c.assets(owner, repo, value.ID)
+			if err != nil {
+				return UploadResult{}, err
+			}
+			asset, complete, err := matchingAsset(assets, owner, repo, value.TagName, name, size)
+			if err != nil {
+				return UploadResult{}, err
+			}
+			if complete {
+				return UploadResult{URL: asset.BrowserDownloadURL}, nil
+			}
+			if asset.Name == name {
+				asset, err = c.waitForAsset(owner, repo, value.TagName, name, size, value.ID)
+				if err != nil {
+					return UploadResult{}, err
+				}
+				return UploadResult{URL: asset.BrowserDownloadURL}, nil
+			}
+			if index == len(releases)-1 {
+				latestAssets = assets
+			}
 		}
-		return UploadResult{URL: asset.BrowserDownloadURL}, nil
-	}
-	uploadURL := fmt.Sprintf("https://uploads.github.com/repos/%s/%s/releases/%d/assets?name=%s", owner, repo, release.ID, name)
-	out, uploadErr := c.run.Run(contents, "--method", "POST", "-H", "Content-Type: image/png", "-H", "Content-Length: "+strconv.FormatInt(size, 10), "--input", "-", uploadURL)
-	if uploadErr == nil {
-		if err := json.Unmarshal(out, &asset); err != nil {
-			return UploadResult{}, fmt.Errorf("decoding uploaded asset: %w", err)
+
+		if len(latestAssets) >= maxAssetsPerRelease {
+			next, err := c.createManagedRelease(owner, repo, repository, len(releases)+1)
+			if err != nil {
+				return UploadResult{}, err
+			}
+			releases = append(releases, next)
+			continue
 		}
-		if asset.Name == name && asset.State == "uploaded" {
-			verified, complete, err := matchingAsset([]Asset{asset}, owner, repo, name, size)
+
+		current := releases[len(releases)-1]
+		uploadURL := fmt.Sprintf("https://uploads.github.com/repos/%s/%s/releases/%d/assets?name=%s", owner, repo, current.ID, name)
+		out, uploadErr := c.run.Run(bytes.NewReader(data), "--method", "POST", "-H", "Content-Type: image/png", "-H", "Content-Length: "+strconv.FormatInt(size, 10), "--input", "-", uploadURL)
+		if uploadErr == nil {
+			var asset Asset
+			if err := json.Unmarshal(out, &asset); err != nil {
+				return UploadResult{}, fmt.Errorf("decoding uploaded asset: %w", err)
+			}
+			verified, complete, err := matchingAsset([]Asset{asset}, owner, repo, current.TagName, name, size)
 			if err != nil {
 				return UploadResult{}, err
 			}
 			if complete {
 				return UploadResult{URL: verified.BrowserDownloadURL, Uploaded: true}, nil
 			}
+			asset, err = c.waitForAsset(owner, repo, current.TagName, name, size, current.ID)
+			if err != nil {
+				return UploadResult{}, err
+			}
+			return UploadResult{URL: asset.BrowserDownloadURL}, nil
+		}
+		if !statusIs(uploadErr, 422) {
+			return UploadResult{}, fmt.Errorf("uploading evidence asset: %w", uploadErr)
+		}
+
+		assets, err := c.assets(owner, repo, current.ID)
+		if err != nil {
+			return UploadResult{}, err
+		}
+		asset, complete, err := matchingAsset(assets, owner, repo, current.TagName, name, size)
+		if err != nil {
+			return UploadResult{}, err
+		}
+		if complete {
+			return UploadResult{URL: asset.BrowserDownloadURL}, nil
+		}
+		if asset.Name == name {
+			asset, err = c.waitForAsset(owner, repo, current.TagName, name, size, current.ID)
+			if err != nil {
+				return UploadResult{}, fmt.Errorf("uploading evidence asset: %v; %w", uploadErr, err)
+			}
+			return UploadResult{URL: asset.BrowserDownloadURL}, nil
+		}
+		if len(assets) < maxAssetsPerRelease {
+			return UploadResult{}, fmt.Errorf("uploading evidence asset: %w", uploadErr)
+		}
+		releases, err = c.managedReleases(owner, repo)
+		if err != nil {
+			return UploadResult{}, fmt.Errorf("refreshing evidence release series after capacity race: %w", err)
 		}
 	}
-	if uploadErr != nil && !statusIs(uploadErr, 422) {
-		return UploadResult{}, fmt.Errorf("uploading evidence asset: %w", uploadErr)
-	}
-	asset, err = c.waitForAsset(owner, repo, name, size, release.ID)
-	if err != nil {
-		if uploadErr != nil {
-			return UploadResult{}, fmt.Errorf("uploading evidence asset: %v; %w", uploadErr, err)
-		}
-		return UploadResult{}, err
-	}
-	return UploadResult{URL: asset.BrowserDownloadURL}, nil
+	return UploadResult{}, fmt.Errorf("evidence upload did not converge after %d managed release attempts", c.attempts)
 }
